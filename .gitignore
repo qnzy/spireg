@@ -4,3 +4,4 @@ test/*generated*.v
 
 test/spi_reg_interface.v
 test/*.log
+test/structcheck.json

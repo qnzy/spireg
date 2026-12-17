@@ -36,7 +36,9 @@ Limitations (by design, to keep the interface simple):
 CSV format:
 - Comma-delimited, UTF-8 with optional byte-order mark.
 - Empty lines between records are ignored. Header names must be nonempty
-  and unique after trimming whitespace. Include all trailing empty fields.
+  and unique after trimming whitespace. A row may omit trailing empty
+  fields (spreadsheet exports often drop them); a row with more fields
+  than the header is an error (quote fields that contain commas).
 - First nonempty line must contain (in any order): reg_name,field_name,lsb,msb,type,reset
   (additional columns, e.g. a description, are allowed and ignored)
 - Following lines define register fields.
@@ -58,10 +60,14 @@ Synthesizability notes:
   async reset rst_n. cs_n is therefore a clock for this one flop (relevant
   for STA and scan insertion).
 - No 3-edge sensitivity lists are generated.
-- RO inputs pass through 2-FF synchronizers clocked by SCLK. Both stages are in
-  the same posedge block, so the settling budget for the first stage is one full
-  SCLK period minus the setup time of the second flop. Compute MTBF at the
-  maximum rated SCLK, not a typical one.
+- Not scan-ready: 'armed' is clocked by cs_n, and spi_arst and reg_rst_n are
+  internally generated asynchronous resets. Scan insertion needs a test-mode
+  override for both resets inside the module (see readme.md).
+- RO inputs pass through 2-FF synchronizers clocked by SCLK, marked ASYNC_REG
+  like the reset synchronizer (FPGA flows; ASIC flows need equivalent
+  constraints). Both stages are in the same posedge block, so the settling
+  budget for the first stage is one full SCLK period minus the setup time of
+  the second flop. Compute MTBF at the maximum rated SCLK, not a typical one.
 - The synchronizers protect each bit independently. They do NOT make a multi-bit
   RO field coherent: if the source changes near an SCLK edge, individual bits may
   resolve differently and the read can return a value that never existed in the
@@ -211,13 +217,14 @@ def _csv_rows(stream):
                     raise ValueError(f"{where}: missing required CSV columns {missing}")
                 continue
 
-            if len(values) != len(header):
-                hint = ("Keep trailing commas for empty fields."
-                        if len(values) < len(header) else
-                        "Quote fields containing commas.")
+            if len(values) > len(header):
                 raise ValueError(
-                    f"{where}: expected {len(header)} columns, got {len(values)}. {hint}"
+                    f"{where}: expected at most {len(header)} columns, got "
+                    f"{len(values)}. Quote fields containing commas."
                 )
+            # Short rows are padded: spreadsheet exports drop trailing empty
+            # cells. A missing required value is still caught per field.
+            values += [""] * (len(header) - len(values))
             yield where, dict(zip(header, values))
     except csv.Error as exc:
         raise ValueError(
@@ -535,13 +542,18 @@ def _emit_declarations(registers: list, ro_fields: list) -> list:
             "    // the source domain. Multi-bit RO inputs must be held stable for",
             "    // the duration of a transaction; holding them stable between",
             "    // transactions satisfies this trivially.",
+            "    // Both stages carry ASYNC_REG; keep them as two adjacent flops.",
             "    //====================================================================",
             "",
         ]
+        # One declaration per reg so the attribute unambiguously applies to
+        # each stage. ASYNC_REG is honoured by FPGA flows; ASIC flows ignore
+        # it and need equivalent constraints (see readme.md).
         for f in ro_fields:
             sig = f"{f['reg_name']}_{f['name']}"
             w = f"[{f['width']-1}:0] " if f["width"] > 1 else ""
-            lines.append(f"    reg {w}{sig}_sync1, {sig}_sync2;")
+            for stage in ("sync1", "sync2"):
+                lines.append(f'    (* ASYNC_REG = "TRUE" *) reg {w}{sig}_{stage};')
         lines.append("")
 
         lines.append("    always @(posedge sclk or negedge reg_rst_n) begin")
@@ -880,6 +892,11 @@ def generate_verilog(registers: list, output_file: str, source: str) -> None:
             "//   cs_n     : Write block uses cs_n as level gate only (not in sensitivity list)",
             "//",
             "// MISO: core drives MISO at all times; pad-ring should tri-state when cs_n=1",
+            "//",
+            "// Integration: before ASIC/FPGA implementation, read 'Reset and timing'",
+            "// in readme.md of https://github.com/qnzy/spireg (reset-tree recovery/",
+            "// removal, CS timing, synchronizer constraints). Not scan-ready: cs_n",
+            "// clocks one flop and two async resets are generated internally.",
             "`timescale 1ns / 1ps",
             "",
         ],

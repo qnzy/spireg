@@ -5,7 +5,8 @@ and register map in Verilog. The register map is generated based on a CSV file.
 The SPI and the registers are clocked by SCLK only; no system clock is needed.
 
 See the script for basic documentation or the test case in the *test*
-folder (`make test`, `make stress`, `make lint`, `make waves`).
+folder (`make test`, `make stress`, `make lint`, `make structcheck`,
+`make waves`).
 
 Requirements and limitations (details in the script's docstring):
 
@@ -53,8 +54,18 @@ For ASIC integration, check these paths across PVT and clock skew.
   Budget CS setup to the first SCLK edge for the direct CS path and,
   on the first frame, the arm flop clock-to-Q, reset logic, distribution
   and recovery. Check both SCLK polarities and minimum CS high time.
+- The RO input synchronizers carry ASYNC_REG like the reset synchronizer.
+  Give both the same treatment (adjacent placement, no retiming or
+  duplication) and evaluate MTBF at the maximum SCLK.
+- The block is not scan-ready. `armed` is clocked by `cs_n`, and `spi_arst`
+  and `reg_rst_n` are asynchronous resets generated inside the module.
+  Scan insertion needs a test-mode override for both resets (for example
+  selecting `rst_n` in test mode) and `cs_n` handled as a clock. This means
+  editing the generated RTL; a wrapper cannot reach those nets.
 
 Run `make test` and `make stress` in `test/` for functional reset coverage.
+The RW storage reset cannot be observed at the ports, so `make structcheck`
+(needs Yosys) checks the clock and asynchronous reset of every flop instead.
 Digital simulation does not establish metastability margins or pad timing.
 
 

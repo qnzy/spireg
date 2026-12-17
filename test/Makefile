@@ -5,12 +5,16 @@
 #   make stress  same, but sweep several random seeds
 #   make waves   re-run with VCD dumping and open gtkwave
 #   make lint    Verilator lint (optional; skipped if not installed)
+#   make structcheck
+#                Yosys netlist check of every flop's clock and async reset
+#                (optional; skipped if not installed)
 #   make clean
 
 IVERILOG    = iverilog
 VVP         = vvp
 GTKWAVE     = gtkwave
 VERILATOR   = verilator
+YOSYS       = yosys
 PYTHON      = python3
 
 VERILOG_STD = -g2005
@@ -22,11 +26,12 @@ TB          = tb_spireg.v
 SIM         = tb_spireg.out
 LOG         = tb_spireg.log
 VCD         = tb_spireg.vcd
+STRUCT_JSON = structcheck.json
 
 SEED       ?= 0x12345678
 SEEDS      ?= 1 2 3 4 5 6 7 8
 
-.PHONY: all test stress generate waves lint clean help
+.PHONY: all test stress generate waves lint structcheck clean help
 
 all: test
 
@@ -35,6 +40,7 @@ help:
 	@echo "make stress  - run the testbench over several random seeds"
 	@echo "make waves   - re-run with VCD dumping and open gtkwave"
 	@echo "make lint    - Verilator lint of the generated RTL"
+	@echo "make structcheck - Yosys check of flop clocks and async resets"
 	@echo "make clean   - remove generated files"
 	@echo ""
 	@echo "make test SEED=0xdeadbeef   - run one specific seed"
@@ -82,5 +88,14 @@ lint: $(RTL)
 	    echo "lint clean"; \
 	 else echo "verilator not installed; skipping"; fi
 
+# Simulation cannot see which reset the RW storage uses (with cs_n high the
+# write block holds its value either way), so check the netlist structure.
+structcheck: $(RTL)
+	@if command -v $(YOSYS) >/dev/null 2>&1; then \
+	    $(YOSYS) -q -p "read_verilog $(RTL); hierarchy -top spi_reg_interface; \
+	                    proc; write_json $(STRUCT_JSON)" && \
+	    $(PYTHON) check_resets.py $(STRUCT_JSON); \
+	 else echo "yosys not installed; skipping"; fi
+
 clean:
-	rm -f $(SIM) $(RTL) $(LOG) $(VCD) *.out *.vcd
+	rm -f $(SIM) $(RTL) $(LOG) $(VCD) $(STRUCT_JSON) *.out *.vcd
