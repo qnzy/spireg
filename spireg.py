@@ -46,6 +46,10 @@ CSV format:
 
 Synthesizability notes:
 - All always blocks use at most one clock edge plus one async reset.
+- RW storage and both RO input stages share an active-low reset that
+  asserts asynchronously and releases through two rising SCLK edges.
+  The command byte provides these clocks. No dummy clocks are needed.
+  Check reset-tree recovery/removal and CS timing as described in readme.md.
 - A combined reset wire (spi_arst = cs_n | ~rst_n | ~armed) is used on receive and
   TX blocks, giving a true 2-edge sensitivity list (one clock + one async).
 - 'armed' is a single flop clocked by the falling edge of cs_n (set) with
@@ -486,6 +490,15 @@ def _emit_declarations(registers: list, ro_fields: list) -> list:
         "    // edge: cs_n drops first, ~armed follows one clock-to-q later.",
         "    wire spi_arst = cs_n | ~rst_n | ~armed;",
         "",
+        "    // Shared register reset. Assert even with SCLK stopped. Release",
+        "    // after two rising edges, independent of CS and frame arming.",
+        '    (* ASYNC_REG = "TRUE" *) reg [1:0] rst_sync;',
+        "    always @(posedge sclk or negedge rst_n) begin",
+        "        if (!rst_n) rst_sync <= 2'b00;",
+        "        else        rst_sync <= {rst_sync[0], 1'b1};",
+        "    end",
+        "    wire reg_rst_n = rst_sync[1];",
+        "",
     ]
 
     rw_fields = [f for reg in registers for f in reg["fields"] if f["type"] == "rw"]
@@ -520,8 +533,8 @@ def _emit_declarations(registers: list, ro_fields: list) -> list:
             lines.append(f"    reg {w}{sig}_sync1, {sig}_sync2;")
         lines.append("")
 
-        lines.append("    always @(posedge sclk or negedge rst_n) begin")
-        lines.append("        if (!rst_n) begin")
+        lines.append("    always @(posedge sclk or negedge reg_rst_n) begin")
+        lines.append("        if (!reg_rst_n) begin")
         for f in ro_fields:
             sig = f"{f['reg_name']}_{f['name']}"
             lines.append(f"            {sig}_sync1 <= {_zero_literal(f['width'])};")
@@ -656,7 +669,7 @@ def _emit_receive_block(last_addr: int, rx_w: int) -> list:
     return [
         "    //====================================================================",
         "    // SPI Receive Block (Mode 0: sample MOSI on rising SCLK)",
-        "    // Async reset: spi_arst (cs_n | ~rst_n) - true 2-edge FF.",
+        "    // Async reset: spi_arst (cs_n | ~rst_n | ~armed) - true 2-edge FF.",
         "    //====================================================================",
         "",
         "    always @(posedge sclk or posedge spi_arst) begin",
@@ -692,7 +705,7 @@ def _emit_write_block(registers: list) -> list:
     lines = [
         "    //====================================================================",
         "    // Register Write Block",
-        "    // Sensitivity: posedge sclk + negedge rst_n only (synthesizable 2-edge FF).",
+        "    // Sensitivity: posedge sclk + negedge reg_rst_n only (synthesizable 2-edge FF).",
         "    // CS gated by level: writes only occur while cs_n is asserted.",
         "    // Write commits at every data byte boundary (bit_idx==7, cmd_done set).",
         "    // addr_sat blocks commits once the address has run past the last register,",
@@ -700,8 +713,8 @@ def _emit_write_block(registers: list) -> list:
         "    // RO bits of a mixed register have no storage, so no write masking needed.",
         "    //====================================================================",
         "",
-        "    always @(posedge sclk or negedge rst_n) begin",
-        "        if (!rst_n) begin",
+        "    always @(posedge sclk or negedge reg_rst_n) begin",
+        "        if (!reg_rst_n) begin",
     ]
 
     rw_fields = [f for reg in registers for f in reg["fields"] if f["type"] == "rw"]
@@ -802,17 +815,18 @@ def generate_verilog(registers: list, output_file: str, source: str) -> None:
     Generate synthesizable SPI register interface.
 
     Synthesizability strategy:
-      - Combined async reset: spi_arst = cs_n | ~rst_n (single gate).
+      - Combined async reset: spi_arst = cs_n | ~rst_n | ~armed.
         All blocks needing both resets use this one signal → true 2-edge FF.
       - Arm flop:       clock=negedge cs_n, async-reset=negedge rst_n.
       - Receive block:  clock=posedge sclk, async-reset=posedge spi_arst.
                         Resets on CS deassert (end of transaction), system reset,
                         or while the frame is not armed.
-      - Write block:    clock=posedge sclk, async-reset=negedge rst_n only.
+      - Reset chain:    clock=posedge sclk, async-reset=negedge rst_n.
+      - Write block:    clock=posedge sclk, async-reset=negedge reg_rst_n.
                         CS gated by level (!cs_n) in body. Standard 2-edge FF.
       - TX block:       clock=negedge sclk, async-reset=posedge spi_arst.
                         Standard 2-edge FF.
-      - Synchronizers:  clock=posedge sclk, async-reset=negedge rst_n. Standard 2-edge FF.
+      - RO stages:      clock=posedge sclk, async-reset=negedge reg_rst_n. Standard 2-edge FF.
         Both stages are in one posedge block: the first stage gets a full SCLK
         period to settle, not a half period. Per-bit only; see the coherency
         note in the module header for multi-bit RO fields.
@@ -845,7 +859,8 @@ def generate_verilog(registers: list, output_file: str, source: str) -> None:
             "// Mode 0: CPOL=0, CPHA=0",
             "//",
             "// Reset / CS strategy:",
-            "//   rst_n    : async system reset, resets everything",
+            "//   rst_n    : asynchronous assertion, including when SCLK is idle",
+            "//   reg_rst_n: released after two SCLK rises for RW and RO flops only",
             "//   armed    : set by cs_n falling, cleared by rst_n; a frame interrupted",
             "//              by rst_n is ignored until cs_n deasserts and reasserts",
             "//   spi_arst : combined async reset (cs_n | ~rst_n | ~armed), used by",

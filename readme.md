@@ -19,6 +19,45 @@ Requirements and limitations (details in the script's docstring):
   fields must be handled with that in mind.
 - Only `rw` and `ro` field types.
 
+## Reset and timing
+
+Assert `rst_n` low at power-up. Assertion resets the RW outputs to their
+CSV defaults even if SCLK is stopped. After release, two rising SCLK
+edges shift ones through a shared two-flop reset synchronizer. Its output
+`reg_rst_n` resets the RW storage and both stages of each RO synchronizer.
+It stays low until those edges arrive. SCLK activity while deselected
+also counts. CS alone never resets register contents.
+
+With no prior clocks, RO inputs enter stage one on rising edge 3 and
+stage two on edge 4. The address is captured on edge 8 and the first
+read byte is loaded on the following falling edge. The earliest write
+commits on edge 16. A normal first frame works without dummy clocks.
+
+The frame logic uses its own reset so it can receive the first command
+bit. If reset interrupts a frame, stop the transfer and start a fresh
+frame after deselecting the slave. For a controlled startup, hold CS
+high through reset release and allow recovery time before selecting.
+An internal POR release coincident with CS falling can still violate
+timing at the CS-clocked arm flop. If the master cannot observe POR,
+provide a startup guard or ready indication where that risk matters.
+
+For ASIC integration, check these paths across PVT and clock skew.
+
+- Meet the minimum reset pulse width and allow reset to propagate through
+  the synchronizer's asynchronous clear and the register reset tree.
+- Preserve the two reset flops and place them close together. Confirm the
+  flow recognises the ASYNC_REG attribute or apply equivalent constraints.
+  Check removal against the releasing SCLK edge and recovery to the next
+  edge at all register reset sinks.
+- Check reset recovery/removal at the arm flop relative to falling CS.
+  Budget CS setup to the first SCLK edge for the direct CS path and,
+  on the first frame, the arm flop clock-to-Q, reset logic, distribution
+  and recovery. Check both SCLK polarities and minimum CS high time.
+
+Run `make test` and `make stress` in `test/` for functional reset coverage.
+Digital simulation does not establish metastability margins or pad timing.
+
+
 This script has been created using an LLM.
 
 Public domain / CC0.

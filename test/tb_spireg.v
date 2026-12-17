@@ -432,6 +432,48 @@ module tb_spireg;
         do_reset;
 
         //--------------------------------------------------------------
+        banner("T0  register reset release and first transactions");
+        chk("no SCLK since reset", dut.reg_rst_n, 0);
+        check_outputs("T0 initial idle");
+        spi_xfer(1'b0, A_ID, 1);
+        chk("first frame reads live RO input", rxb[0], ro_id);
+
+        // Force a non-default value, then assert reset without any clocks.
+        txb[0] = 8'hCA;
+        spi_xfer(1'b1, A_CONFIG, 1);
+        model_write(A_CONFIG, 1);
+        check_outputs("T0 programmed");
+        rst_n = 0;
+        #1;
+        model_reset;
+        chk("asynchronous assertion", dut.reg_rst_n, 0);
+        check_outputs("T0 async reset");
+        rst_n = 1;
+        #(20*SCLK_HALF);
+        chk("reset held while SCLK stopped", dut.reg_rst_n, 0);
+        check_outputs("T0 idle after release");
+
+        // No dummy clocks or extra CS transition before this first write.
+        txb[0] = 8'h96;
+        spi_xfer(1'b1, A_DATA_IN, 1);
+        model_write(A_DATA_IN, 1);
+        check_outputs("T0 first write");
+
+        // Clocks for another slave must also release the register reset.
+        do_reset;
+        sclk_pulse(tmp[0]);
+        chk("first edge holds register reset", dut.reg_rst_n, 0);
+        chk("RO stage held on first edge", dut.ID_chip_id_sync1, 0);
+        sclk_pulse(tmp[0]);
+        chk("second edge releases register reset", dut.reg_rst_n, 1);
+        chk("RO stage still reset on second edge", dut.ID_chip_id_sync1, 0);
+        sclk_pulse(tmp[0]);
+        chk("RO first stage active on third edge", dut.ID_chip_id_sync1, ro_id);
+        sclk_pulse(tmp[0]);
+        chk("RO second stage active on fourth edge", dut.ID_chip_id_sync2, ro_id);
+        check_outputs("T0 deselected clocks");
+        do_reset;
+
         banner("T1  reset values readable");
         check_readback("T1");
         check_outputs("T1");
