@@ -34,8 +34,10 @@ Limitations (by design, to keep the interface simple):
   possible without a system clock, since the events occur while SCLK is idle.
 
 CSV format:
-- Comma-delimited, ASCII/UTF-8 without byte-order mark.
-- First line must contain (in any order): reg_name,field_name,lsb,msb,type,reset
+- Comma-delimited, UTF-8 with optional byte-order mark.
+- Empty lines between records are ignored. Header names must be nonempty
+  and unique after trimming whitespace. Include all trailing empty fields.
+- First nonempty line must contain (in any order): reg_name,field_name,lsb,msb,type,reset
   (additional columns, e.g. a description, are allowed and ignored)
 - Following lines define register fields.
 - reg_name can be empty to reuse from the previous line.
@@ -143,32 +145,20 @@ def parse_csv(csv_file: str) -> list:
     """
     registers = []
 
-    # newline="" as required by the csv module docs; explicit encoding so a
-    # BOM shows up as U+FEFF on every platform and is reported, not misparsed.
-    with open(csv_file, "r", encoding="utf-8", newline="") as fh:
-        reader = csv.DictReader(fh)
-
+    with open(csv_file, "r", encoding="utf-8-sig", newline="") as fh:
         current_reg = None
         last_reg_name = None
         seen_reg_names = {}
 
-        try:
-            _check_header(reader.fieldnames)
-            for row in reader:
-                try:
-                    if None in row:
-                        raise ValueError("row has more columns than the header")
-                    reg_name, current_reg, last_reg_name = _resolve_reg_name(
-                        row, current_reg, last_reg_name, seen_reg_names, registers
-                    )
-                    field = _parse_field(row, reg_name)
-                except ValueError as e:
-                    raise ValueError(f"{csv_file}, line {reader.line_num}: {e}") from None
-                current_reg["fields"].append(field)
-        except UnicodeDecodeError:
-            raise ValueError(
-                f"{csv_file} is not valid UTF-8/ASCII text"
-            ) from None
+        for where, row in _csv_rows(fh):
+            try:
+                reg_name, current_reg, last_reg_name = _resolve_reg_name(
+                    row, current_reg, last_reg_name, seen_reg_names, registers
+                )
+                field = _parse_field(row, reg_name)
+            except ValueError as exc:
+                raise ValueError(f"{where}: {exc}") from None
+            current_reg["fields"].append(field)
 
         if current_reg is None:
             raise ValueError(f"{csv_file} has a header but no register rows")
@@ -189,32 +179,53 @@ def parse_csv(csv_file: str) -> list:
 REQUIRED_COLUMNS = ("reg_name", "field_name", "lsb", "msb", "type", "reset")
 
 
-def _check_header(fieldnames) -> None:
-    """Reject malformed headers with a message that says what is wrong."""
-    if not fieldnames:
-        raise ValueError("CSV file is empty (no header line)")
-    found = list(fieldnames)
-    if found[0].startswith("\ufeff"):
+def _csv_rows(stream):
+    """Validate records before mapping names to values. Keep quoted newlines."""
+    # Keep physical lines intact inside quoted fields. A quoted empty
+    # string is a one-column record, distinct from a blank physical line.
+    try:
+        lines = stream.readlines()
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"{stream.name}: invalid UTF-8 ({exc.reason})") from None
+
+    reader = csv.reader(lines, skipinitialspace=True, strict=True)
+    header = None
+    try:
+        for values in reader:
+            if not values or (len(values) == 1 and not lines[reader.line_num - 1].strip()):
+                continue
+            where = f"{stream.name}, line {reader.line_num}"
+            if header is None:
+                header = [name.strip() for name in values]
+                if len(header) == 1 and (';' in header[0] or '\t' in header[0]):
+                    raise ValueError(f"{where}: expected comma-delimited CSV")
+                seen = set()
+                for i, name in enumerate(header, 1):
+                    if not name:
+                        raise ValueError(f"{where}: empty column name at position {i}")
+                    if name in seen:
+                        raise ValueError(f"{where}: duplicate column name {name!r}")
+                    seen.add(name)
+                missing = [name for name in REQUIRED_COLUMNS if name not in seen]
+                if missing:
+                    raise ValueError(f"{where}: missing required CSV columns {missing}")
+                continue
+
+            if len(values) != len(header):
+                hint = ("Keep trailing commas for empty fields."
+                        if len(values) < len(header) else
+                        "Quote fields containing commas.")
+                raise ValueError(
+                    f"{where}: expected {len(header)} columns, got {len(values)}. {hint}"
+                )
+            yield where, dict(zip(header, values))
+    except csv.Error as exc:
         raise ValueError(
-            "CSV file starts with a UTF-8 byte-order mark (e.g. Excel's "
-            "'CSV UTF-8' export). Save it as plain CSV without BOM."
-        )
-    if len(found) == 1 and (";" in found[0] or "\t" in found[0]):
-        raise ValueError(
-            f"Header is a single column {found[0]!r}: the file appears to use "
-            "';' or tab as delimiter. The delimiter must be ','."
-        )
-    padded = [n for n in found if n is not None and n != n.strip()]
-    if padded:
-        raise ValueError(
-            f"Column names must not have leading/trailing whitespace: {padded}"
-        )
-    missing = [c for c in REQUIRED_COLUMNS if c not in found]
-    if missing:
-        raise ValueError(
-            f"CSV header is missing column(s) {missing}. "
-            f"Found: {found}. Required: {list(REQUIRED_COLUMNS)}"
-        )
+            f"{stream.name}, line {reader.line_num}: malformed CSV: {exc}"
+        ) from None
+
+    if header is None:
+        raise ValueError(f"{stream.name}: CSV file is empty (no header)")
 
 
 def _parse_bit_index(row: dict, col: str, where: str) -> int:
