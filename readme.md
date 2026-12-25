@@ -19,6 +19,9 @@ Requirements and limitations (details in the script's docstring):
 - RW outputs and RO inputs cross into/out of the SCLK domain; multi-bit
   fields must be handled with that in mind.
 - Only `rw` and `ro` field types.
+- Addresses follow the row order in the CSV. Inserting a register shifts
+  all later ones, so add new registers at the end once software uses the
+  map.
 
 ## Reset and timing
 
@@ -57,11 +60,23 @@ For ASIC integration, check these paths across PVT and clock skew.
 - The RO input synchronizers carry ASYNC_REG like the reset synchronizer.
   Give both the same treatment (adjacent placement, no retiming or
   duplication) and evaluate MTBF at the maximum SCLK.
-- The block is not scan-ready. `armed` is clocked by `cs_n`, and `spi_arst`
-  and `reg_rst_n` are asynchronous resets generated inside the module.
-  Scan insertion needs a test-mode override for both resets (for example
-  selecting `rst_n` in test mode) and `cs_n` handled as a clock. This means
-  editing the generated RTL; a wrapper cannot reach those nets.
+
+## Test strategy
+
+The block is designed for functional test through SPI, deliberately
+without scan. It is small, and every register is accessible over SPI:
+write and read back the RW fields, and read the RO fields with the
+circuits behind them in a known state. RW outputs often control analog circuits directly,
+and shifting scan patterns through those flops would drive arbitrary
+values into them.
+
+If scan is needed at chip level, exclude this block from the chains. To
+include it anyway, edit the generated RTL: `cs_n` clocks one flop, and
+`spi_arst` and `reg_rst_n` are generated inside the module, so both need a
+test-mode override (for example `rst_n`). Hold the RW outputs at safe
+values during shift.
+
+## Verification
 
 Run `make test` and `make stress` in `test/` for functional reset coverage.
 The RW storage reset cannot be observed at the ports, so `make structcheck`

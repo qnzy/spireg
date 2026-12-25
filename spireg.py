@@ -41,6 +41,9 @@ CSV format:
   than the header is an error (quote fields that contain commas).
 - First nonempty line must contain (in any order): reg_name,field_name,lsb,msb,type,reset
   (additional columns, e.g. a description, are allowed and ignored)
+- Addresses are assigned in row order, starting at 0x00. Inserting a register
+  shifts all later ones, so add new registers at the end once software uses
+  the map. A column named addr, address or offset is rejected.
 - Following lines define register fields.
 - reg_name can be empty to reuse from the previous line.
 - type can be rw (read/write) or ro (read only)
@@ -60,9 +63,9 @@ Synthesizability notes:
   async reset rst_n. cs_n is therefore a clock for this one flop (relevant
   for STA and scan insertion).
 - No 3-edge sensitivity lists are generated.
-- Not scan-ready: 'armed' is clocked by cs_n, and spi_arst and reg_rst_n are
-  internally generated asynchronous resets. Scan insertion needs a test-mode
-  override for both resets inside the module (see readme.md).
+- Designed for functional test through SPI, deliberately without scan. Leave
+  the block out of scan chains: 'armed' is clocked by cs_n, and spi_arst and
+  reg_rst_n are generated inside the module (see "Test strategy" in readme.md).
 - RO inputs pass through 2-FF synchronizers clocked by SCLK, marked ASYNC_REG
   like the reset synchronizer (FPGA flows; ASIC flows need equivalent
   constraints). Both stages are in the same posedge block, so the settling
@@ -184,6 +187,10 @@ def parse_csv(csv_file: str) -> list:
 
 REQUIRED_COLUMNS = ("reg_name", "field_name", "lsb", "msb", "type", "reset")
 
+# Addresses always follow row order.  Unknown columns are ignored, so an
+# address column has to be rejected or it would look as if it took effect.
+ADDRESS_COLUMNS = ("addr", "address", "offset")
+
 
 def _csv_rows(stream):
     """Validate records before mapping names to values. Keep quoted newlines."""
@@ -212,6 +219,12 @@ def _csv_rows(stream):
                     if name in seen:
                         raise ValueError(f"{where}: duplicate column name {name!r}")
                     seen.add(name)
+                for name in header:
+                    if name.lower() in ADDRESS_COLUMNS:
+                        raise ValueError(
+                            f"{where}: column {name!r} is not supported: addresses "
+                            "are assigned in row order. Remove the column."
+                        )
                 missing = [name for name in REQUIRED_COLUMNS if name not in seen]
                 if missing:
                     raise ValueError(f"{where}: missing required CSV columns {missing}")
@@ -895,8 +908,9 @@ def generate_verilog(registers: list, output_file: str, source: str) -> None:
             "//",
             "// Integration: before ASIC/FPGA implementation, read 'Reset and timing'",
             "// in readme.md of https://github.com/qnzy/spireg (reset-tree recovery/",
-            "// removal, CS timing, synchronizer constraints). Not scan-ready: cs_n",
-            "// clocks one flop and two async resets are generated internally.",
+            "// removal, CS timing, synchronizer constraints). Designed for",
+            "// functional test through SPI, without scan: leave it out of scan",
+            "// chains (see 'Test strategy' there).",
             "`timescale 1ns / 1ps",
             "",
         ],
